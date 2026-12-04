@@ -1,0 +1,9 @@
+# Model B: VGG16 (ImageNet weights) frozen + new classifier (owner: Model Architect).
+inherit: base.yaml
+model:
+  name: vgg16_frozen
+  pretrained_weights: imagenet
+  dense_units: 256
+  dropout: 0.3
+train:
+  epochs: 20
