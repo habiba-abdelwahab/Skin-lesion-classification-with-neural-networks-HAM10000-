@@ -1,0 +1,11 @@
+# Model C: phase 1 = Model B (10 epochs), phase 2 = unfreeze block5, lr 1e-5 (owner: Model Architect).
+inherit: base.yaml
+model:
+  name: vgg16_finetune
+  pretrained_weights: imagenet
+  dense_units: 256
+  dropout: 0.3
+train:
+  epochs: 10
+  fine_tune_learning_rate: 0.00001
+  fine_tune_epochs: 15
