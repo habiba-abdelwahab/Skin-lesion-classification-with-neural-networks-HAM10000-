@@ -53,5 +53,23 @@ def worst_errors(df, proba, classes, n=20):
     return out
 
 
-# TODO: plot_confusion_matrix, plot_roc, plot_learning_curves, and a CLI that
-# reproduces the final test numbers with one command.
+def plot_confusion_matrix(y_true, y_pred, classes, title=""):
+    """Confusion matrix as a heat map. Rows = true class, columns = predicted class.
+
+    normalize="true" divides each row by its total, so the diagonal is the recall of each
+    class and big off-diagonal cells show which classes get confused with each other.
+    """
+    import matplotlib.pyplot as plt
+    from sklearn.metrics import ConfusionMatrixDisplay
+    fig, ax = plt.subplots(figsize=(6, 5))
+    ConfusionMatrixDisplay.from_predictions(y_true, y_pred, labels=range(len(classes)),
+                                            display_labels=classes, normalize="true",
+                                            values_format=".2f", cmap="Blues", ax=ax,
+                                            colorbar=False)
+    ax.set_title(title)
+    plt.tight_layout()
+    return fig
+
+
+# TODO (milestone 4): plot_roc (one-vs-rest), and a CLI that reproduces the final test
+# numbers with one command.
