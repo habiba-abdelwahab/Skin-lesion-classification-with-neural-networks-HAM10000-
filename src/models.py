@@ -32,15 +32,45 @@ def build_baseline(name, cfg):
 
 
 # ---------------------------------------------------------------- neural models (spec 3.4)
-# TODO(Model A, Baseline & Analysis Engineer): custom CNN from scratch.
-# TODO(Model B, Model Architect): VGG16 or ResNet50 (ImageNet weights) frozen + new classifier.
-# TODO(Model C, Model Architect): same as B with the last block unfrozen and a small learning rate.
-# For each: output softmax with 7 units + sparse_categorical_crossentropy, Dropout,
-# hand parameter counts (Conv2D = (F*F*C_in + 1) * filters) checked against model.summary().
+# Every model ends with Dense(7, softmax) + sparse categorical cross-entropy:
+# one probability per class, the 7 classes are mutually exclusive, labels are integers 0..6.
 
-def build_model(cfg):
+def build_custom_cnn(cfg, n_classes):
+    """Model A (owner: Tech Lead): a small CNN trained from scratch.
+
+    3x3 kernels with 'same' padding (keeps the size, so only pooling shrinks it);
+    the number of filters doubles after each 2x2 max-pooling (32 -> 64 -> 128 -> 256),
+    because the image gets smaller while the patterns get more complex.
+    GlobalAveragePooling instead of Flatten keeps the Dense layer small (fewer parameters,
+    less overfitting). Dropout before the classifier, early stopping in train.py.
+    """
+    m, size = cfg["model"], cfg["data"]["image_size"]
+    init = m.get("initializer", "he_normal")        # He init suits ReLU
+    inputs = keras.Input(shape=(size, size, 3), name="image")
+    x = inputs
+    for i, filters in enumerate(m.get("filters", [32, 64, 128, 256])):
+        x = keras.layers.Conv2D(filters, 3, padding="same", kernel_initializer=init,
+                                name=f"conv{i + 1}")(x)
+        if m.get("batch_norm"):
+            x = keras.layers.BatchNormalization(name=f"bn{i + 1}")(x)
+        x = keras.layers.Activation(m.get("activation", "relu"), name=f"act{i + 1}")(x)
+        x = keras.layers.MaxPooling2D(2, name=f"pool{i + 1}")(x)
+    x = keras.layers.GlobalAveragePooling2D(name="gap")(x)
+    x = keras.layers.Dropout(m.get("dropout", 0.3), name="dropout1")(x)
+    x = keras.layers.Dense(m.get("dense_units", 128), activation="relu",
+                           kernel_initializer=init, name="dense")(x)
+    x = keras.layers.Dropout(m.get("dropout", 0.3), name="dropout2")(x)
+    outputs = keras.layers.Dense(n_classes, activation="softmax", name="output")(x)
+    return keras.Model(inputs, outputs, name="model_a_custom_cnn")
+
+
+def build_model(cfg, n_classes=7):
     """Return the Keras model named in cfg['model']['name']."""
-    raise NotImplementedError(f"TODO: build {cfg['model']['name']}")
+    name = cfg["model"]["name"]
+    if name == "custom_cnn":
+        return build_custom_cnn(cfg, n_classes)
+    # TODO(Model Architect): vgg16_frozen (Model B) and vgg16_finetune (Model C)
+    raise ValueError(f"unknown model: {name}")
 
 
 def build_optimizer(cfg):

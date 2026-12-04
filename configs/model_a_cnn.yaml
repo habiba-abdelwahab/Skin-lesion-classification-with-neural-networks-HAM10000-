@@ -1,0 +1,10 @@
+# Model A: custom CNN from scratch (owner: Tech Lead). Reference config for tuning studies.
+inherit: base.yaml
+model:
+  name: custom_cnn
+  filters: [32, 64, 128, 256]   # doubles after every 2x2 pooling
+  dense_units: 128
+  dropout: 0.3
+  batch_norm: false
+  activation: relu
+  initializer: he_normal

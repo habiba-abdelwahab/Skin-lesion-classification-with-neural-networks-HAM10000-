@@ -2,7 +2,8 @@
 
 Usage (from the project root):
     python -m src.train --config configs/baseline_logreg.yaml --author <github-login>
-    python -m src.train --config configs/baseline_majority.yaml --author <github-login>
+    python -m src.train --config configs/model_a_cnn.yaml --author <github-login>
+    python -m src.train --config configs/model_a_cnn.yaml --author <github-login> --seed 7
 """
 import argparse
 import json
@@ -10,13 +11,15 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+import numpy as np
 from sklearn.metrics import recall_score
+from tensorflow import keras
 
 from src import data as D
 from src import models as M
-from src.config import load_config, set_seed
+from src.config import ROOT, load_config, set_seed
 from src.evaluate import classification_metrics
-from src.experiment_log import log_run
+from src.experiment_log import CURVES_DIR, log_run, save_curves
 
 
 def run_baseline(cfg, splits):
@@ -35,17 +38,60 @@ def run_baseline(cfg, splits):
     return model, train_m, val_m
 
 
-def run(cfg, config_path):
-    """Run one configuration, log it."""
+def keras_callbacks(cfg):
+    """Early stopping on validation loss (spec 3.4): stop when val_loss has not improved for
+    `patience` epochs and go back to the best weights, so we never keep an overfitted model."""
+    return [keras.callbacks.EarlyStopping(monitor="val_loss",
+                                          patience=cfg["train"]["early_stopping_patience"],
+                                          restore_best_weights=True, verbose=1)]
+
+
+def run_keras(cfg, splits):
+    """Build, compile and fit a Keras model. Returns (model, history dict, val probabilities)."""
+    n_classes = len(cfg["data"]["classes"])
+    train_ds = D.make_dataset(splits["train"], cfg, training=True)
+    val_ds = D.make_dataset(splits["val"], cfg, training=False)
+    weights = D.class_weights(splits["train"], n_classes) if cfg["data"]["class_weights"] else None
+
+    model = M.build_model(cfg, n_classes)
+    model.compile(optimizer=M.build_optimizer(cfg), loss="sparse_categorical_crossentropy",
+                  metrics=["accuracy"])
+    hist = model.fit(train_ds, validation_data=val_ds, epochs=cfg["train"]["epochs"],
+                     class_weight=weights, callbacks=keras_callbacks(cfg), verbose=2).history
+
+    if cfg["model"]["name"] == "vgg16_finetune":
+        # Model C, phase 2 (defined in models.py by the Model Architect).
+        hist2 = M.fine_tune(model, cfg, train_ds, val_ds, weights, keras_callbacks(cfg))
+        hist = {k: hist[k] + hist2[k] for k in hist}      # one curve for both phases
+        hist["phase2_starts_at_epoch"] = len(hist["loss"]) - len(hist2["loss"])
+
+    val_proba = model.predict(val_ds, verbose=0)
+    return model, hist, val_proba
+
+
+def run(cfg, config_path, save=False):
+    """Run one configuration (baseline or Keras model), log it, optionally save the model."""
     set_seed(cfg["run"]["seed"])
     splits = D.prepare(cfg)
+    classes = cfg["data"]["classes"]
     run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
     start = time.time()
     if cfg["model"]["name"] in ("majority", "logreg"):
         _, train_m, val_m = run_baseline(cfg, splits)
         params, epochs = "", ""
     else:
-        raise NotImplementedError("Keras models come in milestone 3")
+        model, hist, val_proba = run_keras(cfg, splits)
+        val_m = classification_metrics(splits["val"]["label"].to_numpy(),
+                                       val_proba.argmax(axis=1), classes)
+        best = int(np.argmin(hist["val_loss"]))
+        train_m = {"balanced_accuracy": float("nan")}   # train curves are in the history file
+        params, epochs = model.count_params(), len(hist["loss"])
+        save_curves(run_id, hist, config=str(config_path), model=cfg["model"]["name"],
+                    best_epoch=best)
+        np.save(CURVES_DIR / f"{run_id}_val_proba.npy", val_proba)   # for the evaluation notebook
+        if save:
+            (ROOT / "models").mkdir(exist_ok=True)
+            model.save(ROOT / "models" / f"{run_id}.keras")
     log_run({
         "run_id": run_id, "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "author": cfg["run"]["author"], "config": str(config_path), "model": cfg["model"]["name"],
@@ -67,13 +113,17 @@ def main():
     p.add_argument("--config", default="configs/base.yaml")
     p.add_argument("--author", help="your GitHub login, written in the experiment log")
     p.add_argument("--seed", type=int, help="override run.seed (for the 3-seed final run)")
+    p.add_argument("--epochs", type=int, help="override train.epochs (e.g. a quick test run)")
+    p.add_argument("--save", action="store_true", help="save the trained model to models/")
     args = p.parse_args()
     cfg = load_config(args.config)
     if args.author:
         cfg["run"]["author"] = args.author
     if args.seed is not None:
         cfg["run"]["seed"] = args.seed
-    run(cfg, args.config)
+    if args.epochs:
+        cfg["train"]["epochs"] = args.epochs
+    run(cfg, args.config, save=args.save)
 
 
 if __name__ == "__main__":
