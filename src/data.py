@@ -11,6 +11,7 @@ import tensorflow as tf
 from PIL import Image
 from sklearn.model_selection import train_test_split
 from sklearn.utils.class_weight import compute_class_weight
+from tensorflow import keras
 
 from src.augment import build_augmentation
 from src.config import ROOT
@@ -114,18 +115,48 @@ def load_image(path, size):
     return img / 255.0
 
 
+def preprocess_for_model(x, cfg):
+    """Model-specific input scaling, used by training AND predict.py (no duplicated code).
+
+    Input x is in [0, 1]. Our own CNN uses it as is. VGG16 was trained on ImageNet with its
+    own preprocessing (0-255 pixels, RGB->BGR, minus the ImageNet mean), so pretrained
+    models must get exactly that, or the frozen filters see "wrong" colours.
+    """
+    if cfg["model"]["name"].startswith("vgg16"):
+        return keras.applications.vgg16.preprocess_input(x * 255.0)
+    return x
+
+
 def make_dataset(df, cfg, training):
-    """tf.data pipeline: (image, label) batches. Shuffle + augment only when training=True."""
+    """tf.data pipeline of (image, label) batches.
+
+    Order of steps (and why):
+      1. read + resize every JPEG once, keep it as uint8, and cache it in RAM
+         (decoding 600x450 JPEGs every epoch would make the GPU wait for the CPU);
+      2. shuffle (training only), batch;
+      3. scale to [0, 1] and apply random augmentation (training only);
+      4. model-specific preprocessing (preprocess_for_model).
+    """
     size, batch = cfg["data"]["image_size"], cfg["train"]["batch_size"]
     ds = tf.data.Dataset.from_tensor_slices((df["path"].to_numpy(), df["label"].to_numpy()))
+
+    def read_uint8(path, label):
+        img = tf.io.decode_jpeg(tf.io.read_file(path), channels=3)
+        img = tf.image.resize(img, (size, size))
+        return tf.cast(tf.round(img), tf.uint8), label
+
+    ds = ds.map(read_uint8, num_parallel_calls=tf.data.AUTOTUNE).cache()
     if training:
         ds = ds.shuffle(len(df), seed=cfg["run"]["seed"])
-    ds = ds.map(lambda p, y: (load_image(p, size), y), num_parallel_calls=tf.data.AUTOTUNE)
     ds = ds.batch(batch)
+    ds = ds.map(lambda x, y: (tf.cast(x, tf.float32) / 255.0, y),
+                num_parallel_calls=tf.data.AUTOTUNE)
     if training:
         augment = build_augmentation(cfg)
         ds = ds.map(lambda x, y: (augment(x, training=True), y),
                     num_parallel_calls=tf.data.AUTOTUNE)
+    ds = ds.map(lambda x, y: (preprocess_for_model(x, cfg), y),
+                num_parallel_calls=tf.data.AUTOTUNE)
     return ds.prefetch(tf.data.AUTOTUNE)
 
 
